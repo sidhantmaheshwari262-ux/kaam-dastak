@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">KaamDastak</string>
+    <string name="title_activity_main">KaamDastak</string>
+    <string name="package_name">com.kaamdastak.pakistan</string>
+    <string name="custom_url_scheme">com.kaamdastak.pakistan</string>
+</resources>

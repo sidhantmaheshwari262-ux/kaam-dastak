@@ -1,0 +1,10 @@
+node_modules/
+dist/
+dist-demo/
+.env
+.env.*
+*.jks
+*.keystore
+keystore.properties
+e2e/shots/
+*.zip

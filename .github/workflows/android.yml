@@ -1,0 +1,107 @@
+name: Build Android app
+
+on:
+  push:
+    branches: [main, kaamconnect-app-build]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  e2e:
+    name: Live end-to-end test (two devices)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: npm run build
+      - run: npx playwright install --with-deps chromium
+      - name: Run against the live backend
+        timeout-minutes: 10
+        env:
+          KC_ADMIN_PASSCODE: ${{ secrets.KC_ADMIN_PASSCODE }}
+        run: |
+          npx vite preview --port 4173 --strictPort &
+          npx wait-on http://localhost:4173 --timeout 60000
+          node e2e/live-smoke.mjs
+      - name: Package screenshots
+        if: always()
+        run: cd e2e && zip -r ../e2e-screenshots.zip shots || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: e2e-screenshots, path: e2e-screenshots.zip }
+      - name: Push screenshots to an output branch (build branches only)
+        if: always() && github.ref != 'refs/heads/main'
+        run: |
+          mkdir -p /tmp/o && cp e2e-screenshots.zip /tmp/o/ 2>/dev/null || true
+          cd /tmp/o && git init -q -b kaamconnect-e2e-output && git add -A
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -q -m "e2e screenshots ${{ github.run_number }}" || exit 0
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" HEAD:refs/heads/kaamconnect-e2e-output
+
+  android:
+    name: Build signed APK + AAB
+    runs-on: ubuntu-latest
+    env:
+      KC_VERSION_CODE: ${{ github.run_number }}
+      KC_VERSION_NAME: 1.0.${{ github.run_number }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 21, cache: gradle }
+      - name: Accept Android SDK licences (SDK is preinstalled on GitHub runners)
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+      - run: npm ci
+      - run: npm run build
+      - run: npx cap sync android
+      - name: Restore release keystore
+        env:
+          KEYSTORE_B64: ${{ secrets.KC_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > android/app/release.jks
+            echo "KC_KEYSTORE_PATH=release.jks" >> $GITHUB_ENV
+          else
+            echo "::warning::No KC_KEYSTORE_BASE64 secret: building debug-signed APK only."
+          fi
+      - name: Gradle build
+        working-directory: android
+        env:
+          KC_KEYSTORE_PASSWORD: ${{ secrets.KC_KEYSTORE_PASSWORD }}
+          KC_KEY_ALIAS: ${{ secrets.KC_KEY_ALIAS }}
+          KC_KEY_PASSWORD: ${{ secrets.KC_KEY_PASSWORD }}
+        run: |
+          chmod +x gradlew
+          # Signed release when the keystore secrets exist; otherwise unsigned release (sign afterwards) + a debug APK.
+          if [ -n "$KC_KEYSTORE_PATH" ]; then ./gradlew --no-daemon assembleRelease bundleRelease; else ./gradlew --no-daemon assembleRelease bundleRelease assembleDebug; fi
+      - name: Collect outputs
+        run: |
+          mkdir -p out
+          cp android/app/build/outputs/apk/release/app-release.apk out/KaamDastak-${KC_VERSION_NAME}.apk 2>/dev/null || true
+          cp android/app/build/outputs/apk/release/app-release-unsigned.apk out/KaamDastak-${KC_VERSION_NAME}-unsigned.apk 2>/dev/null || true
+          cp android/app/build/outputs/apk/debug/app-debug.apk out/KaamDastak-${KC_VERSION_NAME}-debug.apk 2>/dev/null || true
+          cp android/app/build/outputs/bundle/release/app-release.aab out/KaamDastak-${KC_VERSION_NAME}.aab 2>/dev/null || true
+          ls -la out
+      - uses: actions/upload-artifact@v4
+        with: { name: kaamconnect-android, path: out/ }
+      - name: Push build outputs to an output branch (build branches only)
+        if: github.ref != 'refs/heads/main'
+        run: |
+          cd out && git init -q -b kaamconnect-build-output && git add -A
+          git -c user.name=ci -c user.email=ci@users.noreply.github.com commit -q -m "Android build ${{ github.run_number }}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}" HEAD:refs/heads/kaamconnect-build-output
+      - name: Publish release with APK + AAB
+        if: github.ref == 'refs/heads/main'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v1.0.${{ github.run_number }}
+          name: KaamDastak 1.0.${{ github.run_number }}
+          body: |
+            Android build ${{ github.run_number }} of KaamDastak Pakistan.
+            • KaamDastak-*.apk: install directly on an Android phone (allow "Install unknown apps").
+            • KaamDastak-*.aab: upload to Google Play Console.
+          files: out/*

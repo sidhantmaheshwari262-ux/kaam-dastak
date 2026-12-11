@@ -4,6 +4,8 @@ const config: CapacitorConfig = {
   appId: 'com.kaamdastak.pakistan',
   appName: 'KaamDastak',
   webDir: 'dist',
+  // The app opens the live website, so every website update reaches installed apps without a new APK.
+  server: { url: 'https://kaamdastak.vercel.app', cleartext: false },
   backgroundColor: '#08111f',
   android: {
     backgroundColor: '#08111f',
